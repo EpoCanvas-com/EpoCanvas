@@ -1,0 +1,5 @@
+chronospect:
+  governance_profile: "full_compliance" # PREVIEW：首發明示值；缺值不回退。
+  batch_interval_seconds: 3600
+security_posture: "standard"
+hardware_profile: "standard"

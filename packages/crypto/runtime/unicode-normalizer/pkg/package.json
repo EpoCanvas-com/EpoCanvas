@@ -1,0 +1,11 @@
+{
+  "name": "epork-unicode-normalizer",
+  "version": "0.1.0",
+  "files": [
+    "epork_unicode_normalizer_bg.wasm",
+    "epork_unicode_normalizer.js",
+    "epork_unicode_normalizer.d.ts"
+  ],
+  "main": "epork_unicode_normalizer.js",
+  "types": "epork_unicode_normalizer.d.ts"
+}

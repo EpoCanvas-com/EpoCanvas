@@ -1,0 +1,32 @@
+{
+  "name": "@epocanvas/client",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "build:preview": "node build.mjs --target=preview",
+    "build:full": "node build.mjs --target=full",
+    "build:release:preview": "node build.mjs --target=preview && node serve-release.mjs --write-manifest --target=preview",
+    "build:release:full": "node build.mjs --target=full && node serve-release.mjs --write-manifest --target=full",
+    "dev": "node dev-server.mjs",
+    "start:release": "node serve-release.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "@scure/bip39": "1.6.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.13",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "esbuild": "0.27.3",
+    "typescript": "5.9.3"
+  }
+}

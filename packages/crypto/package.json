@@ -1,0 +1,12 @@
+{
+  "name": "@epocanvas/crypto",
+  "private": true,
+  "version": "0.1.0-preview",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "argon2": "0.45.2"
+  }
+}

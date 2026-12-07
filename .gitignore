@@ -1,0 +1,33 @@
+# Local dependencies and generated output
+node_modules/
+dist/
+target/
+coverage/
+test-results/
+playwright-report/
+release-manifest.json
+*.log
+*.tsbuildinfo
+
+# Local credentials, private state and editor settings
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.sqlite
+*.sqlite3
+*.db
+secrets/
+.secrets/
+.npmrc
+.yarnrc*
+.ssh/
+.aws/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

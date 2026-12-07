@@ -1,0 +1,27 @@
+{
+  "name": "epocanvas",
+  "private": true,
+  "version": "0.1.0-preview",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "apps/client",
+    "services/authority",
+    "services/rooms",
+    "packages/crypto"
+  ],
+  "scripts": {
+    "build": "npm run build:preview --workspace @epocanvas/client",
+    "build:full": "npm run build:full --workspace @epocanvas/client",
+    "typecheck": "npm run typecheck --workspace @epocanvas/client",
+    "dev": "npm run dev --workspace @epocanvas/client",
+    "start:client": "npm run start:release --workspace @epocanvas/client",
+    "start:authority": "node services/authority/src/account-access-authority-http.mjs",
+    "start:rooms": "node services/rooms/src/sovereign-room-main.mjs",
+    "build:release": "npm run build:release:preview --workspace @epocanvas/client",
+    "build:release:full": "npm run build:release:full --workspace @epocanvas/client"
+  }
+}
