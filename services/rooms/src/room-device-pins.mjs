@@ -41,24 +41,33 @@ export async function roomDevicePins(client, { raw, authentication, body, readOn
     return applyRoomDevicePins(client, {raw, authentication, body, readOnly, devices:context.devices});
 }
 
-export async function applyRoomDevicePins(client, {raw, authentication, body, readOnly, devices}) {
-    const current = pin => liveKey(devices, pin.signer_account_id, pin.signer_device_id, pin.signer_ik)
+function currentPin(devices,pin) {
+    return liveKey(devices, pin.signer_account_id, pin.signer_device_id, pin.signer_ik)
         && liveKey(devices, pin.subject_account_id, pin.subject_device_id, pin.subject_ik);
-    if (readOnly) {
-        const result = await client.query(`SELECT statement FROM sovereign_room_device_pins
-            WHERE opaque_room_ref=$1 AND signer_account_id=$2 ORDER BY signer_device_id,subject_device_id`,
-        [raw, authentication.accountId]);
-        return { accepted: true, responseBody: { devices, pins: result.rows.map(row => row.statement).filter(current) } };
-    }
+}
+
+export function pinRefusal({raw,authentication,body,devices}) {
     if (!body || typeof body !== "object" || Object.keys(body).length !== fields.length+1
         || !fields.every(k => Object.hasOwn(body, k)) || !bytes(body.signature, 64) || body.version !== 1
         || body.purpose !== "room_peer_pin" || body.source !== "direct_oob" || !parseUuidV7(body.source_id)
         || body.opaque_room_ref !== "osr_" + raw.toString("base64url")) return invalid();
     if (body.signer_account_id !== authentication.accountId || body.signer_device_id !== authentication.deviceId
-        || body.subject_account_id === authentication.accountId || !current(body)) return forbidden();
+        || body.subject_account_id === authentication.accountId || !currentPin(devices,body)) return forbidden();
     const { signature, ...statement } = body;
     if (!verifySovereignAcceptSignature({ identityKeyPublic: bytes(body.signer_ik, 32), signature: bytes(signature, 64),
         preimage: Buffer.concat([domain, canonicalizeJcsBytes(statement)]) })) return forbidden();
+    return null;
+}
+
+export async function applyRoomDevicePins(client, {raw, authentication, body, readOnly, devices}) {
+    if (readOnly) {
+        const result = await client.query(`SELECT statement FROM sovereign_room_device_pins
+            WHERE opaque_room_ref=$1 AND signer_account_id=$2 ORDER BY signer_device_id,subject_device_id`,
+        [raw, authentication.accountId]);
+        return { accepted: true, responseBody: { devices, pins: result.rows.map(row => row.statement).filter(pin => currentPin(devices,pin)) } };
+    }
+    const refused = pinRefusal({raw,authentication,body,devices});
+    if (refused) return refused;
     const key = [raw, body.signer_account_id, body.signer_device_id, body.subject_account_id, body.subject_device_id];
     const insert = await client.query(`INSERT INTO sovereign_room_device_pins
         (opaque_room_ref,signer_account_id,signer_device_id,subject_account_id,subject_device_id,statement)

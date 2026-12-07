@@ -1,6 +1,7 @@
 import { BusinessRefusal, DependencyMismatch } from "./authority-coordination.mjs";
 import { digest } from "../../../shared/internal/authority-coordination.mjs";
-import { applyRoomDevicePins } from "./room-device-pins.mjs";
+import { scopeHash } from "../../../shared/postgres/coordination-transaction.mjs";
+import { applyRoomDevicePins, pinRefusal } from "./room-device-pins.mjs";
 import { receiptPage } from "./x3dh-acceptance.mjs";
 import { sendSovereignFanout, validateFanoutBody } from "./sovereign-fanout.mjs";
 import { isMessageId, parseUuidV7 } from "./eccp-identifiers.mjs";
@@ -29,13 +30,24 @@ async function joinedPair(db, caller, request, operation) {
         JOIN sovereign_room_members b ON b.opaque_room_ref=r.opaque_room_ref AND b.account_id=r.counterpart_account_id AND b.membership_epoch=r.membership_epoch
         WHERE r.opaque_room_ref=$1`, [Buffer.from(request.room,"base64url")]);
     if (!room || ![room.creator_account_id,room.counterpart_account_id].includes(caller.accountId)) {
-        throw new BusinessRefusal(403,"EC_ROSTER_ACCESS_DENIED");
+        throw new BusinessRefusal(403,operation?.startsWith("room.x3dh_receipt.") ? "EC_SOVEREIGN_MEMBER_FORBIDDEN" : "EC_ROSTER_ACCESS_DENIED");
     }
     const ownState = room.creator_account_id === caller.accountId ? room.creator_state : room.counterpart_state;
     const suspendedAccess = room.state==="suspended" && ((operation==="room.depart" && ownState==="departed")
         || (["room.x3dh_receipt.read","room.x3dh_receipt.stream"].includes(operation) && ownState==="joined"));
-    if ((!suspendedAccess && (room.state!=="active" || room.creator_state!=="joined" || room.counterpart_state!=="joined"))
+    const creatorRecovery = operation === "room.route.recover" && room.state === "initializing"
+        && room.creator_account_id === caller.accountId && (!room.creator_device_id || room.creator_device_id === caller.deviceId)
+        && room.creator_state === "joined" && room.counterpart_state === "pending";
+    if (operation === "room.route.recover" && room.state === "initializing" && !creatorRecovery)
+        throw new BusinessRefusal(403,"EC_SOVEREIGN_MEMBER_FORBIDDEN");
+    if ((!creatorRecovery && !suspendedAccess && (room.state!=="active" || room.creator_state!=="joined" || room.counterpart_state!=="joined"))
         || (request.epoch!==undefined && request.epoch!==room.epoch)) throw new BusinessRefusal(409,"EC_SOVEREIGN_ROOM_NOT_ACTIVE");
+    if (operation === "room.route.recover") {
+        const route = await db.query(`SELECT FROM sovereign_device_routes WHERE opaque_room_ref=$1
+            AND account_id=$2 AND device_id=$3 AND route_state='active'`,
+            [Buffer.from(request.room,"base64url"),caller.accountId,caller.deviceId]);
+        if (!route.rowCount) throw new BusinessRefusal(403,"EC_SOVEREIGN_MEMBER_FORBIDDEN");
+    }
     return room;
 }
 
@@ -109,7 +121,7 @@ export function memberOperation({pool,identityClient},operation,run,kind="write"
         const room = await joinedPair(db,caller,request,operation);
         const signers = new Map();
         if (operation==="room.x3dh_receipt.read" || operation==="room.x3dh_receipt.stream") {
-            const page=await receiptPage(db,{raw:Buffer.from(request.room,"base64url"),authentication:caller,params:new URLSearchParams(request.params)});
+            const page=await receiptPage(db,{raw:Buffer.from(request.room,"base64url"),authentication:caller,params:new URLSearchParams(request.params),split:true});
             if (!page.accepted) throw new BusinessRefusal(page.httpStatus,page.errcode);
             for (const row of page.rows) {
                 const signer=[row.responder_account_id,row.responder_device_id,"signer"];
@@ -122,8 +134,18 @@ export function memberOperation({pool,identityClient},operation,run,kind="write"
     async function snapshot(caller,request) {
         const context = await membership(pool,caller,request);
         const devices = keys ? await identityClient.devices(context.accounts,"pins") : [];
+        // Old publications bound every device that existed at commit. Retain those
+        // original subjects on replay. A later pairing is independent of this statement.
+        const publish = operation === "room.device_pins.publish";
+        const previous = publish ? (await pool.query(`SELECT p.scopes FROM authority_consumptions c
+            JOIN authority_response_payloads p ON p.success_grant_id=c.grant_id
+            WHERE c.logical_key=$1 AND c.grant_id=c.success_grant_id`,
+            [digest([caller.accountId,caller.deviceId,operation,request.id])])).rows[0] : null;
         const deps = context.accounts.flatMap(account=>{
-            const targets = devices.filter(d=>d.account_id===account && (pins || (account===caller.accountId && d.device_id===caller.deviceId)
+            const targets = devices.filter(d=>d.account_id===account && ((pins && !publish)
+                || (account===caller.accountId && d.device_id===caller.deviceId)
+                || (publish && ((account===request.body.subject_account_id && d.device_id===request.body.subject_device_id)
+                    || previous?.scopes.includes(scopeHash([account,d.device_id]))))
                 || (receipt && d.device_id===request.body.initiator_device_id)));
             return targets.length ? targets.map(d=>[account,d.device_id,"signer"]) : [[account,null,"account"]];
         });
@@ -167,6 +189,11 @@ export function memberOperation({pool,identityClient},operation,run,kind="write"
             const context=await membership(client,{accountId:claims.account_id,deviceId:claims.device_id},request);
             if (digest(context.routeTarget)!==digest(material.routeTarget) || digest(context.signers)!==digest(material.signers) || digest(context.accounts)!==digest(material.accounts)
                 || (keys && claims.device_snapshot?.pins_digest!==digest(material.devices))) throw new DependencyMismatch(material.deps);
+            if (operation === "room.device_pins.publish") {
+                const refused=pinRefusal({raw:Buffer.from(request.room,"base64url"),body:request.body,devices:material.devices,
+                    authentication:{accountId:claims.account_id,deviceId:claims.device_id}});
+                if (refused) throw new BusinessRefusal(refused.httpStatus,refused.errcode);
+            }
             if (receipt) {
                 const ranked=material.accounts.flatMap(a=>claims.device_snapshot.ranked.filter(d=>d.account_id===a).slice(0,request.cap));
                 if (digest(material.roster)!==digest(ranked)) throw new DependencyMismatch(material.deps);

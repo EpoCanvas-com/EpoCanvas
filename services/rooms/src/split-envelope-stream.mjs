@@ -1,6 +1,7 @@
 import { newUuidV7 } from "../../../shared/eccp/eccp-identifiers.mjs";
 import { admitBusiness } from "../../../shared/postgres/coordination-transaction.mjs";
 import { BusinessRefusal } from "./authority-coordination.mjs";
+import { liveReceiptDps } from "./x3dh-acceptance.mjs";
 
 export async function streamSplitEnvelopes({pool,coordination,identityClient,token,scope,response,caller,routeHash,after,
     authorizeRouteOwner,watchEnvelopeRoom,pollMs,heartbeatMs}) {
@@ -50,9 +51,10 @@ export async function streamSplitEnvelopes({pool,coordination,identityClient,tok
                 if (!result.accepted && result.httpStatus!==204) return close();
             }
             if (closed || response.writableNeedDrain) return close();
-            const hint=await admitBusiness(pool,()=>pool.query(`SELECT receipt_seq FROM sovereign_x3dh_acceptance_receipts
+            const hint=await admitBusiness(pool,()=>pool.query(`SELECT receipt_seq FROM sovereign_x3dh_acceptance_receipts r
                 WHERE opaque_room_ref=$1 AND initiator_account_id=$2 AND initiator_device_id=$3
-                AND receipt_seq>$4 AND purge_after_ms>floor(extract(epoch FROM now())*1000) ORDER BY receipt_seq LIMIT 1`,
+                AND receipt_seq>$4 AND purge_after_ms>floor(extract(epoch FROM now())*1000) AND ${liveReceiptDps}
+                ORDER BY receipt_seq LIMIT 1`,
                 [room.roomRaw,caller.accountId,caller.deviceId,lastReceipt]));
             if (!closed && hint.rowCount) {
                 const sequence=hint.rows[0].receipt_seq;

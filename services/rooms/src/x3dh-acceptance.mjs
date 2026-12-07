@@ -102,7 +102,12 @@ export async function getReceipts(client, options) {
     return live.accepted ? getReceiptsOnClient(client,options) : {...live,rollback:true};
 }
 
-export async function receiptPage(client,{raw,authentication,params}) {
+// Both the dependency page and the delivered page must use the same durable fence.
+export const liveReceiptDps = `NOT EXISTS (SELECT FROM room_dps_endpoint_revocations f
+    WHERE f.dps_id=r.dps_id_32 AND (f.account_id,f.device_id) IN
+    ((r.initiator_account_id,r.initiator_device_id),(r.responder_account_id,r.responder_device_id)))`;
+
+export async function receiptPage(client,{raw,authentication,params,split=false}) {
     const dps = params.has("dps_id") ? binary(params.get("dps_id"), 32) : null;
     const after = params.get("after_seq") ?? "0";
     const limit = params.get("limit") ?? "100";
@@ -116,17 +121,18 @@ export async function receiptPage(client,{raw,authentication,params}) {
         LEFT JOIN sovereign_x3dh_receipt_nonces n USING (receipt_id)
         WHERE r.opaque_room_ref=$1 AND r.initiator_account_id=$2 AND r.initiator_device_id=$3
           AND r.receipt_seq > $4::numeric AND ($5::bytea IS NULL OR r.dps_id_32=$5) AND r.purge_after_ms>$6
+          ${split ? "AND "+liveReceiptDps : ""}
         ORDER BY r.receipt_seq LIMIT $7`, [raw, authentication.accountId, authentication.deviceId, after, dps, now, Number(limit)]);
     return {accepted:true,rows,after};
 }
 
-export async function getReceiptsOnClient(client, { raw, authentication, params, unseal }) {
+export async function getReceiptsOnClient(client, { raw, authentication, params, unseal, split=false }) {
     const access = await readReceiptRoom(client, raw, authentication, false);
     if (!access.accepted) return access;
     const { room } = access;
     if (!["active", "suspended"].includes(room.state)) return reject(409, "EC_SOVEREIGN_ROOM_NOT_ACTIVE");
 
-    const page = await receiptPage(client,{raw,authentication,params});
+    const page = await receiptPage(client,{raw,authentication,params,split});
     if (!page.accepted) return page;
     const {rows,after} = page;
     const receipts = [];

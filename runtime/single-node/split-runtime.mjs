@@ -13,7 +13,7 @@ function decode(value,length) {
 }
 
 // The private listener and its recovery work share one shutdown boundary.
-export function startSplitRecovery({server,pool,recover,deliver,close}) {
+export function startSplitRecovery({server,pool,recover,deliver,close,handleSignals=true}) {
     const stopping=new AbortController();
     let timer,inFlight;
     const tick=()=>{
@@ -44,10 +44,29 @@ export function startSplitRecovery({server,pool,recover,deliver,close}) {
             process.removeListener("SIGINT",stop);
         }
     };
-    process.once("SIGTERM",stop);
-    process.once("SIGINT",stop);
+    if (handleSignals) {
+        process.once("SIGTERM",stop);
+        process.once("SIGINT",stop);
+    }
     tick();
     return stop;
+}
+
+export function authorityRecovery(coordination,peer,writer) {
+    return async () => { await writer?.recover(); await coordination.recover(peer); };
+}
+
+export async function roomRecovery(pool,routeKey,coordination,verifyRun) {
+    const {sweepEnvelopeMaintenance}=await import("../../services/rooms/src/envelope-lifecycle.mjs");
+    return async signal => {
+        await admit(pool,"maintenance",()=>sweepEnvelopeMaintenance({pool,routeKey,split:true,limit:4,stopped:()=>signal.aborted}));
+        await coordination.recover();
+        if (verifyRun) {
+            await coordination.admitSealed();
+            verifyRun=false;
+            console.log("Protected coordination generation verified.");
+        }
+    };
 }
 
 export async function startSplitControl(s,role,probe) {
@@ -105,14 +124,13 @@ export async function startSplitControl(s,role,probe) {
                 eposyncWriter=await openEposyncWriter({pool,issuerKeyring,dir:"/run/epocanvas-eposync-writer",
                     hostPath:"/run/epocanvas-host-id",roomContext:createRoomContextClient({origin:"http://"+host+":8091",privateKey})});
             }
-            recover=async()=>{await eposyncWriter?.recover();await coordination.recover(peer);};
+            recover=authorityRecovery(coordination,peer,eposyncWriter);
             close=()=>eposyncWriter?.close();
             server=createInternalIdentityServer({pool,issuerKeyring,publicKey,homeDomain:s.homeDomain,coordination,
                 maxFanoutDevicesPerAccount:loadTypedConfigurationSnapshot().max_fanout_devices_per_account});
         } else {
             const {createRoomContextServer}=await import("../../services/rooms/src/internal-room-context.mjs");
             const {createRoomCoordination}=await import("../../services/rooms/src/authority-coordination.mjs");
-            const {sweepEnvelopeMaintenance}=await import("../../services/rooms/src/envelope-lifecycle.mjs");
             const routeKey=decode(s.M4_ROUTE_HASH_KEY_BASE64,32);
             let writerAuthority;
             if (process.env.EPOCANVAS_WRITER_DOMAIN==="pinned") {
@@ -128,16 +146,7 @@ export async function startSplitControl(s,role,probe) {
             const coordination=createRoomCoordination({pool,publicKey,privateKey,identity:peer,writerAuthority});
             deliver=signal=>coordination.deliverEposync(signal);
             close=coordination.close;
-            let verifyRun=process.env.EPOCANVAS_SEALED_RUN==="required";
-            recover=async signal=>{
-                await admit(pool,"maintenance",()=>sweepEnvelopeMaintenance({pool,routeKey,split:true,limit:4,stopped:()=>signal.aborted}));
-                await coordination.recover();
-                if (verifyRun) {
-                    await coordination.admitSealed();
-                    verifyRun=false;
-                    console.log("Protected coordination generation verified.");
-                }
-            };
+            recover=await roomRecovery(pool,routeKey,coordination,process.env.EPOCANVAS_SEALED_RUN==="required");
             server=createRoomContextServer({pool,publicKey,coordination});
         }
         server.listen(authority?8081:8091,"0.0.0.0");

@@ -117,7 +117,7 @@ export function createAuthorityCoordination({pool,issuerKeyring,privateKey,peerK
                 const grant={...signed(grantKeys.privateKey,"grant",claims),certificate};
                 await client.query("INSERT INTO authority_grants VALUES ($1,$2,$3,$4)",[claims.grant_id,digest(grant),claims,expires]);
                 return grant;
-            },{business:true});
+            },{business:true,retrySerialization:true});
         } catch (error) {
             if (error?.errcode==="EC_DEVICE_IDLE_EXPIRED" && !error.dependencyRefusal) {
                 await admitBusiness(pool,()=>pool.query(`UPDATE ecas_access_sessions SET state='revoked',revoked_at=clock_timestamp()

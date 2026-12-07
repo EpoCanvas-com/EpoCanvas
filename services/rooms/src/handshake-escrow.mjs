@@ -103,6 +103,7 @@ export async function accessHandshake({ runSerializable, readLiveAuthority, ...o
 
 export async function accessHandshakeOnClient(client, { authentication, roomRaw, roomReference, body, nowMs,
     readDevice = readDeviceIdentityForShare, readIssue = readPrekeyBundleIssueForShare,
+    candidateDevices,
     maxPayloadBytes = resolveBlindRoutingLimits("standard").maxPayloadBytes }) {
         const room = (await client.query("SELECT /* hs1-escrow */ * FROM sovereign_rooms WHERE opaque_room_ref=$1 FOR UPDATE", [roomRaw])).rows[0];
         if (!room || ![room.creator_account_id, room.counterpart_account_id].includes(authentication.accountId)) return refuse();
@@ -158,6 +159,7 @@ export async function accessHandshakeOnClient(client, { authentication, roomRaw,
             // 既有已啟用房間沒有寄存列；不能因升級而阻斷原會話。
             if (room.state === "active") return success({ state: "missing", counterpart_device_ids: [] });
             if (!creator) return refuse();
+            if (candidateDevices) return success({ state:"missing", counterpart_device_ids:candidateDevices(room.counterpart_account_id) });
             const candidates = await listActiveDevicesForShare(client, [room.counterpart_account_id]);
             const targets = [];
             for (const d of candidates) {
@@ -177,18 +179,23 @@ export async function listHandshakeTasks({ authentication, runSerializable, read
     return runSerializable(async (client) => {
         const live = await readLiveAuthority(client, authentication);
         if (!live.accepted) return { ...live, rollback: true };
+        return listHandshakeTasksOnClient(client,{authentication,roomReferenceOf,nowMs});
+    });
+}
+
+export async function listHandshakeTasksOnClient(client,{authentication,roomReferenceOf,nowMs}) {
         const rows = (await client.query(`SELECT e.*, r.state FROM sovereign_handshake_escrows e JOIN sovereign_rooms r USING(opaque_room_ref)
             WHERE ((e.creator_account_id=$1 AND e.creator_device_id=$2) OR (e.counterpart_account_id=$1 AND e.counterpart_device_id=$2))
             AND e.enqueued_at_ms IS NULL AND e.expires_at_ms>$3 AND r.state IN ('initializing','active')
-            AND NOT EXISTS (SELECT 1 FROM sovereign_handshake_escrows newer WHERE newer.opaque_room_ref=e.opaque_room_ref AND newer.handshake_generation>e.handshake_generation)`, [authentication.accountId, authentication.deviceId, nowMs])).rows;
+            AND NOT EXISTS (SELECT 1 FROM sovereign_handshake_escrows newer WHERE newer.opaque_room_ref=e.opaque_room_ref AND newer.handshake_generation>e.handshake_generation)
+            ORDER BY e.opaque_room_ref`, [authentication.accountId, authentication.deviceId, nowMs])).rows;
         const pending = [];
         for (const row of rows) {
-            const receipt = (await client.query("SELECT jti FROM sovereign_invite_redemptions WHERE opaque_room_ref=$1 AND invitee_account_id=$2 AND status='authorized_pending' AND expires_at_ms>$3 LIMIT 1", [row.opaque_room_ref, row.counterpart_account_id, nowMs])).rows[0];
+            const receipt = (await client.query("SELECT jti FROM sovereign_invite_redemptions WHERE opaque_room_ref=$1 AND invitee_account_id=$2 AND status='authorized_pending' AND expires_at_ms>$3 ORDER BY redeemed_at_ms DESC,jti LIMIT 1", [row.opaque_room_ref, row.counterpart_account_id, nowMs])).rows[0];
             const creator = row.creator_account_id === authentication.accountId;
             pending.push({ ...exposed(row, row, roomReferenceOf(row.opaque_room_ref), receipt), role: creator ? "creator" : "invitee", peer_account_id: creator ? row.counterpart_account_id : row.creator_account_id, redeemed: Boolean(receipt) });
         }
         return success({ pending });
-    });
 }
 
 export async function checkHandshakeAccept(client, roomRaw, body, nowMs, requireDeposit = false) {

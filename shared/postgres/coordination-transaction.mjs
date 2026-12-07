@@ -51,7 +51,7 @@ class Expand extends Error {
 }
 
 export async function coordinated(pool, subjects, exclusive, work, {
-    business=false,extraLocks=[],beforeBegin,afterCommit,maxAttempts=3,
+    business=false,extraLocks=[],beforeBegin,afterCommit,maxAttempts=3,retrySerialization=false,
     simulatePreCommitDisconnect=false,simulatePostCommitDisconnect=false,
 }={}) {
     const run=async()=>{
@@ -128,15 +128,20 @@ export async function coordinated(pool, subjects, exclusive, work, {
                 // Keep a connection with any uncertain protocol state out of the pool.
                 return await Promise.race([guarded(),bounded]);
             } catch (error) {
+                // A PostgreSQL ErrorResponse with 40001 at COMMIT explicitly aborts the transaction.
+                // Lost replies and connection errors still take the uncertain-commit path.
+                if (retrySerialization && committing && error.code==="40001" && error.severity==="ERROR"
+                    && !uncertain && !discarded) committing=false;
                 if (committing) error.uncertainCommit=true;
                 if (!discarded && open && !uncertain && !committing) {
                     try { await Promise.race([client.query("ROLLBACK"),bounded]); }
                     catch { uncertain=true; error.uncertainCommit=true; }
                 }
-                if (error instanceof Expand && !uncertain && !discarded && !error.uncertainCommit && attempt<maxAttempts) {
+                if (uncertain || discarded || error.uncertainCommit || attempt>=maxAttempts) throw error;
+                if (error instanceof Expand) {
                     subjects=[...subjects,...error.subjects];
                     keys=orderedLocks(subjects,exclusive,extraLocks);
-                } else { throw error; }
+                } else if (!(open && retrySerialization && error.code==="40001")) throw error;
             } finally {
                 try {
                     if (discarded || committing || uncertain) discard();

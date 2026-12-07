@@ -15,6 +15,7 @@ import { getReceipts, getReceiptsOnClient, invalidReceipt, postReceipt, postRece
 import { roomDevicePins } from "./room-device-pins.mjs";
 import { leaseEnvelopes, maintainEnvelopeLifecycle, maintainEnvelopesInTransaction, validEnvelopeExpiry } from "./envelope-lifecycle.mjs";
 import { accessHandshake, listHandshakeTasks, checkHandshakeAccept } from "./handshake-escrow.mjs";
+import { discoveryReads } from "./split-room-discovery.mjs";
 import { validateRoomPrekeyIssue, matchesRoomPrekeyBinding } from "./room-prekey-binding.mjs";
 import { BusinessRefusal } from "./authority-coordination.mjs";
 import { classifyM4Operation, operationScopes } from "../../../shared/internal/authority-coordination.mjs";
@@ -731,6 +732,7 @@ export function createSplitRoomOperations(options) {
     const operations = createSplitRoomWrites({...options, issueDailyCap:resolveInviteIssueDailyCap(options.inviteIssueDailyCapPerAccount),
         maxPayloadBytes:resolveBlindRoutingLimits(options.blindRoutingPosture).maxPayloadBytes});
     const routeKeys = resolveRouteKeys(undefined,options.routeKey,options.routeWrapKeyring);
+    for (const [name,adapter] of discoveryReads(options,listRoomsOnClient,encodeRoomReference)) operations.set(name,adapter);
     const routeArgs = args => ({...args,parsed:{raw:args.raw,canonical:encodeRoomReference(args.raw,options.homeServerDomain)},routeKeys,hasRequestBody:false});
     operations.set("room.depart",memberOperation(options,"room.depart",(client,args)=>departOnClient(client,args,routeKeys.routeKey)));
     for (const op of ["room.device_pins.read","room.device_pins.publish"]) {
@@ -744,7 +746,7 @@ export function createSplitRoomOperations(options) {
         return row && {state:"active",notRevoked:true,identityKeyPublic:Buffer.from(row.identity_key,"base64url")};
     };
     const readReceipt=(client,args)=>
-        getReceiptsOnClient(client,{...args,params:new URLSearchParams(args.request.params),
+        getReceiptsOnClient(client,{...args,params:new URLSearchParams(args.request.params),split:true,
             unseal:row=>unwrapRouteToken(routeKeys.wrapKeyring,kid=>receiptAad(row.receipt_id,kid),row.wrap_kid,row.wrap)});
     operations.set("room.x3dh_receipt.read",memberOperation(options,"room.x3dh_receipt.read",readReceipt,"read"));
     operations.set("room.x3dh_receipt.post",memberOperation(options,"room.x3dh_receipt.post",(client,args)=>{
@@ -1268,6 +1270,11 @@ export async function listSovereignRooms({ pool, authentication, homeServerDomai
         if (!authority.accepted) {
             return { ...authority, rollback: true };
         }
+        return listRoomsOnClient(client,{authentication,homeServerDomain});
+    });
+}
+
+async function listRoomsOnClient(client,{authentication,homeServerDomain}) {
         const result = await client.query(`
             SELECT r.opaque_room_ref,
                    r.state,
@@ -1280,9 +1287,11 @@ export async function listSovereignRooms({ pool, authentication, homeServerDomai
             JOIN sovereign_room_members member
               ON member.opaque_room_ref = r.opaque_room_ref
              AND member.account_id = $1
+             AND member.membership_epoch = r.membership_epoch
             JOIN sovereign_room_members counterpart
               ON counterpart.opaque_room_ref = r.opaque_room_ref
              AND counterpart.account_id <> $1
+             AND counterpart.membership_epoch = r.membership_epoch
             LEFT JOIN LATERAL (
                 SELECT device_id
                 FROM sovereign_device_routes
@@ -1313,7 +1322,6 @@ export async function listSovereignRooms({ pool, authentication, homeServerDomai
             httpStatus: 200,
             responseBody: { rooms },
         };
-    });
 }
 
 export async function createDeviceRoute({
@@ -2266,7 +2274,7 @@ export function createSovereignRoomServer({
                 const signedPost = operation === "room.x3dh_receipt.post";
                 const pin = operation?.startsWith("room.device_pins.");
                 const deviceRoute = operation === "room.route.issue" || operation === "room.route.recover";
-                if (!pin && !receipt && !deviceRoute && !["room.create","room.accept","room.depart","room.handshake.deposit","room.invite.issue","room.invite.redeem","envelope.fanout","envelope.ack","envelope.fetch","envelope.stream","envelope.send"].includes(operation)) {
+                if (!pin && !receipt && !deviceRoute && !["room.list","room.handshake.list","room.handshake.read","room.create","room.accept","room.depart","room.handshake.deposit","room.invite.issue","room.invite.redeem","envelope.fanout","envelope.ack","envelope.fetch","envelope.stream","envelope.send"].includes(operation)) {
                     writeJson(response,503,{errcode:"EC_IDENTITY_UNAVAILABLE"});
                     return;
                 }
@@ -2338,7 +2346,7 @@ export function createSovereignRoomServer({
                         && body.envelopes.some(e=>e?.handshake_id!=null || e?.handshake_generation!=null || e?.dps_id_32!=null)});
                     Object.assign(input,{cap:fanoutDeviceCap,maxBytes:blindLimits.maxPayloadBytes,dailyBytes:blindTrafficCapBytes});
                 }
-                if (fanout || pin || receipt || deviceRoute || operation === "room.depart" || operation === "room.handshake.deposit" || operation === "room.invite.issue" || operation === "room.accept") {
+                if (fanout || pin || receipt || deviceRoute || operation === "room.depart" || operation === "room.handshake.read" || operation === "room.handshake.deposit" || operation === "room.invite.issue" || operation === "room.accept") {
                     const encoded = route.path.slice(ROOM_PREFIX.length).split("/")[0];
                     const parsed = decodeRoomReference(decodeURIComponent(encoded),homeServerDomain);
                     if (!parsed) { writeJson(response,404,{errcode:"EC_ROOM_NOT_FOUND"}); return; }

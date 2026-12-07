@@ -152,9 +152,9 @@ export function coordRoute(method,path,routes) {
 export function requestGrant(transport,{token,operation,request,dependencies}) {
     return coordCall(transport,"issue","grant:issue",{token,operation,request_hash:digest(request),dependencies});
 }
-export async function coordCall(transport,action,scope,body) {
-    const reply=await transport("/_internal/v1/coordination/"+action,"urn:ecas:internal:"+scope,body,1000);
-    check(reply.status===200,"coordination peer unavailable");
+export async function coordCall(transport,action,scope,body,timeoutMs=1000) {
+    const reply=await transport("/_internal/v1/coordination/"+action,"urn:ecas:internal:"+scope,body,timeoutMs);
+    if (reply.status!==200) throw Object.assign(new Error("coordination peer unavailable"),{peerStatus:reply.status});
     if (reply.body?.refused===true) {
         throw Object.assign(new Error("authorization refused"),{
             coordRefusal:true,

@@ -120,8 +120,19 @@ export function createRoomCoordination({pool,publicKey,privateKey,identity,opera
     }
     async function finalStatus(grant,approval) {
         const deadline=performance.now()+1000;
-        const nonce=newUuidV7();
-        const reply=await coordCall(identity,"status","grant:status",{grant,nonce,generation:approval.auth.generation});
+        let reply,nonce;
+        for (let attempt=1;attempt<=3;attempt++) {
+            const remaining=Math.floor(deadline-performance.now());
+            check(remaining>0,"grant status deadline");
+            nonce=newUuidV7();
+            try {
+                reply=await coordCall(identity,"status","grant:status",{grant,nonce,generation:approval.auth.generation},remaining);
+                break;
+            } catch (error) {
+                if (attempt===3 || error.peerStatus!==503) throw error;
+                await delay(Math.min(remaining,attempt*8));
+            }
+        }
         const status=verified(publicKey,"status",reply);
         check(status.active===true && status.nonce===nonce && status.grant_digest===digest(grant));
         check(status.source.generation===approval.auth.generation);
@@ -242,6 +253,7 @@ export function createRoomCoordination({pool,publicKey,privateKey,identity,opera
         },{
             business:!deliver && !extra.businessAdmitted,
             maxAttempts:extra.maxAttempts??3,
+            retrySerialization:true,
             beforeBegin:deliver ? undefined : adapter.beforeBegin ?? extra.beforeBegin,
             simulatePreCommitDisconnect:extra.simulatePreCommitDisconnect===true,
             simulatePostCommitDisconnect:extra.simulatePostCommitDisconnect===true,
